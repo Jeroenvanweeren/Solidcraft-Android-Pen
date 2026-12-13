@@ -475,9 +475,11 @@ impl<T: 'static> EventLoop<T> {
                 // separate modifier events), before the key they modify.
                 self.update_modifiers(key.meta_state(), callback);
                 // SolidCraft: a pen's button sent as a key (STYLUS_BUTTON_PRIMARY, SECONDARY,
-                // TERTIARY, TAIL: 308 to 311) is held for the next touch, or, pressed and let go
-                // in the air, is a right click where the pen is. The app never sees the key.
-                if (308..=311).contains(&u32::from(key.key_code())) {
+                // TERTIARY, TAIL: 308 to 311; F21, 334, from the OPPO AI Pen) is held for the next
+                // touch, or, pressed and let go in the air, is a right click where the pen is. The
+                // app never sees the key.
+                let code = u32::from(key.key_code());
+                if (308..=311).contains(&code) || code == 334 {
                     match key.action() {
                         KeyAction::Down if !self.pen_key_held => {
                             self.pen_key_held = true;

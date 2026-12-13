@@ -1,6 +1,6 @@
 diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 --- a/src/platform_impl/android/mod.rs	2026-12-13 15:41:16.613247836 +0000
-+++ b/src/platform_impl/android/mod.rs	2026-12-13 19:58:51.533142858 +0000
++++ b/src/platform_impl/android/mod.rs	2026-12-13 20:09:42.630361315 +0000
 @@ -6,7 +6,9 @@
  use std::sync::{mpsc, Arc, Mutex};
  use std::time::{Duration, Instant};
@@ -79,7 +79,7 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
  
                  let phase = match motion_event.action() {
                      MotionAction::Down | MotionAction::PointerDown => {
-@@ -423,6 +471,31 @@
+@@ -423,6 +471,33 @@
                  }
              },
              InputEvent::KeyEvent(key) => {
@@ -87,9 +87,11 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 +                // separate modifier events), before the key they modify.
 +                self.update_modifiers(key.meta_state(), callback);
 +                // SolidCraft: a pen's button sent as a key (STYLUS_BUTTON_PRIMARY, SECONDARY,
-+                // TERTIARY, TAIL: 308 to 311) is held for the next touch, or, pressed and let go
-+                // in the air, is a right click where the pen is. The app never sees the key.
-+                if (308..=311).contains(&u32::from(key.key_code())) {
++                // TERTIARY, TAIL: 308 to 311; F21, 334, from the OPPO AI Pen) is held for the next
++                // touch, or, pressed and let go in the air, is a right click where the pen is. The
++                // app never sees the key.
++                let code = u32::from(key.key_code());
++                if (308..=311).contains(&code) || code == 334 {
 +                    match key.action() {
 +                        KeyAction::Down if !self.pen_key_held => {
 +                            self.pen_key_held = true;
@@ -111,7 +113,7 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
                  match key.key_code() {
                      // Flag keys related to volume as unhandled. While winit does not have a way for
                      // applications to configure what keys to flag as handled,
-@@ -481,6 +554,145 @@
+@@ -481,6 +556,145 @@
          input_status
      }
  
@@ -257,7 +259,7 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
      pub fn run<F>(mut self, event_handler: F) -> Result<(), EventLoopError>
      where
          F: FnMut(event::Event<T>, &event_loop::ActiveEventLoop),
-@@ -1139,3 +1351,30 @@
+@@ -1139,3 +1353,30 @@
          self.monitor.clone()
      }
  }
