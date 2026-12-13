@@ -16,6 +16,14 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+      # The first run died with the runner out of memory: optimised rustc jobs on large crates
+      # in parallel. Swap, and two jobs at a time.
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
       - name: Android platform and NDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
@@ -32,6 +40,9 @@ jobs:
           cache-targets: true
       - name: Build APK
         working-directory: apps/solidcraft-android/android
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
         run: >
           ./gradlew assembleRelease --no-daemon
           -Psolidcraft.abis=arm64-v8a
