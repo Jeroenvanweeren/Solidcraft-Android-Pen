@@ -75,6 +75,9 @@ use crate::window::{Window, WindowAttributes};
 
 use self::activity::{AndroidApp, ConfigurationRef, Rect};
 
+// SolidCraft: the pen's own events (winit 0.30 has none), for the app's pen input.
+pub use crate::platform_impl::{take_pen_samples, PenPhase, PenSample};
+
 /// Additional methods on [`EventLoop`] that are specific to Android.
 pub trait EventLoopExtAndroid {
     /// Get the [`AndroidApp`] which was used to create this event loop.

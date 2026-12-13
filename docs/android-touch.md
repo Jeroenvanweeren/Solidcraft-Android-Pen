@@ -34,7 +34,7 @@ trackpad, mouse and keyboard as on a computer.
 | Drag a dialog's arrow | Change its value (Extrude distance, Fillet radius…) |
 | Drag a menu or dialog up or down | Scroll it: a ribbon menu taller than the screen (Model › Create runs past the bottom on a foldable) or a tall dialog. A mouse drags a menu row onto the ribbon to pin it instead |
 | Home button by the axis triad | Return to the home view |
-| Pen tip down with the pen's button held, or the button pressed and let go while the pen hovers | A right-click: the view's menu at the tip, with Delete when something is selected |
+| Pen button (pressed while the pen hovers, or held as the tip touches) | Its job from **Preferences › Pen & Touch › Buttons**: Right-click by default (the pen wheel, or the menu, with Delete when something is selected), or Delete, a view, any command |
 
 Orbit, pan and pinch are upstream's touchscreen navigation (Preferences › Navigation), on by
 default on Android since 0.45.0a; turned off, a one-finger drag box-selects as a mouse does. Once

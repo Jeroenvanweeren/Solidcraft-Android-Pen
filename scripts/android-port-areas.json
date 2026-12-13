@@ -13,18 +13,31 @@
         "crates/ui-egui/src/toolbar.rs",
         "crates/ui-egui/src/extrude_edit_tests.rs",
         "vendor/winit/src/platform_impl/android/mod.rs",
+        "vendor/winit/src/platform/android.rs",
+        "crates/ui-egui/src/prefs/pen.rs",
         "crates/ui-kit/src/menu_popup.rs",
         "crates/ui-egui/src/prefs.rs",
         "crates/ui-egui/src/prefs/fields/pen.rs"
       ],
       "tests": [
-        "solidcraft-ui-egui --lib one_finger_drag_orbits two_fingers_pan_and_pinch a_tap_selects pinch_gesture a_tap_picks_a_profile a_finger_on_the_arrow_stem a_finger_scrolls_a_tall_drop_down the_crosshair_button_lets_a_finger_pick a_finger_drags_sketch_geometry a_finger_box_selects_in_a_sketch"
+        "solidcraft-ui-egui --lib one_finger_drag_orbits two_fingers_pan_and_pinch a_tap_selects pinch_gesture a_tap_picks_a_profile a_finger_on_the_arrow_stem a_finger_scrolls_a_tall_drop_down the_crosshair_button_lets_a_finger_pick a_finger_drags_sketch_geometry a_finger_box_selects_in_a_sketch",
+        "solidcraft-android --lib a_tip_touch_is_the_pens a_barrel_press_while_hovering eraser_and_hostile_values tilt_becomes_altitude_and_azimuth"
       ],
       "markers": [
         {
           "file": "vendor/winit/src/platform_impl/android/mod.rs",
           "pattern": "// SolidCraft: ",
-          "count": 15
+          "count": 18
+        },
+        {
+          "file": "vendor/winit/src/platform/android.rs",
+          "pattern": "SolidCraft: the pen's own events",
+          "count": 1
+        },
+        {
+          "file": "crates/ui-egui/src/prefs/pen.rs",
+          "pattern": "target_os = \"android\"",
+          "count": 2
         },
         {
           "file": "crates/ui-kit/src/menu_popup.rs",

@@ -61,6 +61,8 @@ android_logger = { version = "0.15", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The keyboard gate's tests (src/keyboard.rs) run egui on every system.
+# The keyboard gate's tests (src/keyboard.rs) run egui on every system, and the pen's (src/pen.rs)
+# the app's pen input.
 [dev-dependencies]
 egui = { workspace = true }
+solidcraft-ui-egui = { workspace = true }

@@ -28,6 +28,9 @@ mod insets;
 mod keyboard;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod names;
+// The pen's events as the app's pen input (Preferences › Pen & Touch, the pen's buttons).
+#[cfg(any(target_os = "android", test))]
+mod pen;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod startup;
 // Thread-local keys past Android's limit (build.rs wraps std's key calls into it).
@@ -41,6 +44,7 @@ mod android {
     use std::rc::Rc;
 
     use solidcraft_engine::Session;
+    use solidcraft_ui_egui::input_sources::Phase;
     use solidcraft_ui_egui::{Services, SolveApp};
     use winit::platform::android::activity::AndroidApp;
 
@@ -74,6 +78,8 @@ mod android {
         mcp: McpHost,
         /// The on-screen keyboard comes up for a tapped field, not for a window opening.
         keyboard: crate::keyboard::KeyboardGate,
+        /// The pen's events, taken from the patched winit each frame.
+        pen: crate::pen::PenFeed,
         /// The app's folder, the graphics this launch started on, and whether that was a fallback:
         /// told once a frame is on screen (`startup::drew`).
         started: Option<(std::path::PathBuf, Backend, bool)>,
@@ -205,7 +211,30 @@ mod android {
                     });
                 }
             }
-            self.app.raw_input_hook(raw);
+            // The pen's events since the last frame, as the web app's: its buttons' jobs and
+            // the Pen & Touch page read them.
+            let samples = winit::platform::android::take_pen_samples().into_iter().map(|s| crate::pen::PenInput {
+                phase: match s.phase {
+                    winit::platform::android::PenPhase::Enter => Phase::Enter,
+                    winit::platform::android::PenPhase::Move => Phase::Move,
+                    winit::platform::android::PenPhase::Down => Phase::Down,
+                    winit::platform::android::PenPhase::Up => Phase::Up,
+                    winit::platform::android::PenPhase::Cancel => Phase::Cancel,
+                    winit::platform::android::PenPhase::Leave => Phase::Leave,
+                },
+                id: s.id,
+                eraser: s.eraser,
+                x: s.position.x,
+                y: s.position.y,
+                pressure: s.pressure,
+                tilt: s.tilt,
+                orientation: s.orientation,
+                buttons: s.buttons,
+                button: s.button,
+                time: s.time,
+            });
+            let frame = self.pen.frame(samples, ctx.pixels_per_point());
+            self.app.raw_input_hook_with_input(ctx, raw, frame);
         }
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
             // Below a desktop window's caption bar (the safe-area inset set in raw_input_hook):
@@ -388,7 +417,7 @@ mod android {
                 if fallback {
                     app.set_status("The last launch could not start its graphics, so this one uses OpenGL ES.", false);
                 }
-                Ok(Box::new(Shell { app, frames: 0, documents, escape: false, caption: None, mcp, keyboard: Default::default(), started, gpu }))
+                Ok(Box::new(Shell { app, frames: 0, documents, escape: false, caption: None, mcp, keyboard: Default::default(), pen: Default::default(), started, gpu }))
             }),
         );
         if let Err(e) = result {

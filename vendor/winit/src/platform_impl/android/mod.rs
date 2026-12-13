@@ -149,15 +149,10 @@ pub struct EventLoop<T: 'static> {
     // held, so a mouse is reported as one (cursor, buttons, wheel) instead of as a finger.
     modifiers: crate::keyboard::ModifiersState,
     mouse_buttons: ButtonState,
-    // SolidCraft: a pen that touched down with its barrel button held is reported as a right
-    // click (press, drag, release) until it lifts, so a pen alone reaches the context menu.
-    pen_right_click: bool,
-    // SolidCraft: a Bluetooth pen's button arrives as key presses (KEYCODE_STYLUS_BUTTON_*), not in
-    // the touch's button state: whether it is held, whether the tip touched down meanwhile, and
-    // where the pen last was (hovering or touching), for a press and release in the air.
-    pen_key_held: bool,
-    pen_key_touched: bool,
-    pen_at: Option<PhysicalPosition<f64>>,
+    // SolidCraft: the pen as the app's pen input reads it (`PenSample`): the buttons a Bluetooth
+    // pen sends as keys, held now; whether its tip touches; where it last was; and whether its
+    // touch, begun with a button held, is kept from the app's touches.
+    pen: PenState,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,10 +204,7 @@ impl<T: 'static> EventLoop<T> {
             combining_accent: None,
             modifiers: Default::default(),
             mouse_buttons: ButtonState(0),
-            pen_right_click: false,
-            pen_key_held: false,
-            pen_key_touched: false,
-            pen_at: None,
+            pen: PenState::default(),
         })
     }
 
@@ -407,21 +399,9 @@ impl<T: 'static> EventLoop<T> {
                     self.handle_mouse_event(motion_event, device_id, callback);
                     return input_status;
                 }
-                // SolidCraft: a pen's tip put down with its barrel button held is a right click,
-                // as on a Windows pen; without the button the pen stays a touch.
-                if is_pen(motion_event) {
-                    let pointer = motion_event.pointer_at_index(0);
-                    self.pen_at = Some(PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 });
-                }
-                let pen_down = is_pen(motion_event) && motion_event.action() == MotionAction::Down;
-                if pen_down && self.pen_key_held {
-                    self.pen_key_touched = true;
-                }
-                if self.pen_right_click
-                    || pen_button_down(motion_event)
-                    || (pen_down && self.pen_key_held)
-                {
-                    self.handle_pen_right_click(motion_event, device_id, callback);
+                // SolidCraft: a pen's events also go to the app's pen input; its hover moves the
+                // cursor, and a touch begun with a button held is the pen's alone.
+                if is_pen(motion_event) && self.handle_pen_event(motion_event, device_id, callback) {
                     return input_status;
                 }
 
@@ -475,26 +455,20 @@ impl<T: 'static> EventLoop<T> {
                 // separate modifier events), before the key they modify.
                 self.update_modifiers(key.meta_state(), callback);
                 // SolidCraft: a pen's button sent as a key (STYLUS_BUTTON_PRIMARY, SECONDARY,
-                // TERTIARY, TAIL: 308 to 311; F21, 334, from the OPPO AI Pen) is held for the next
-                // touch, or, pressed and let go in the air, is a right click where the pen is. The
-                // app never sees the key.
+                // TERTIARY, TAIL: 308 to 311; F21, 334, from the OPPO AI Pen) is the pen's barrel
+                // button for the app's pen input, never a key.
                 let code = u32::from(key.key_code());
                 if (308..=311).contains(&code) || code == 334 {
-                    match key.action() {
-                        KeyAction::Down if !self.pen_key_held => {
-                            self.pen_key_held = true;
-                            self.pen_key_touched = false;
-                        },
-                        KeyAction::Up => {
-                            self.pen_key_held = false;
-                            if !self.pen_key_touched {
-                                if let Some(position) = self.pen_at {
-                                    let device_id = event::DeviceId(DeviceId(key.device_id()));
-                                    self.pen_click_right(position, device_id, callback);
-                                }
-                            }
-                        },
-                        _ => {},
+                    let bit = if code == 309 { 4 } else { 2 };
+                    let held = match key.action() {
+                        KeyAction::Down => self.pen.key_buttons | bit,
+                        KeyAction::Up => self.pen.key_buttons & !bit,
+                        _ => self.pen.key_buttons,
+                    };
+                    if held != self.pen.key_buttons {
+                        self.pen.key_buttons = held;
+                        let device_id = event::DeviceId(DeviceId(key.device_id()));
+                        self.pen_buttons_changed(bit, device_id, callback);
                     }
                     return input_status;
                 }
@@ -572,65 +546,141 @@ impl<T: 'static> EventLoop<T> {
         }
     }
 
-    // SolidCraft: a pen gesture begun with the barrel button held, as a mouse's right button: the
-    // cursor follows the tip, the button goes down with it and up when it lifts (or the gesture is
-    // cancelled). A second finger meanwhile is ignored.
-    fn handle_pen_right_click<F>(
+    // SolidCraft: one of the pen's motion events, as a `PenSample`. Its hover moves the cursor (as
+    // a mouse with no button held would), so the app can show what the pen is over. Returns
+    // whether the event is the pen's alone: hovering, a button change, or any part of a touch that
+    // began with a button held (that touch is the button's; the tip doesn't also tap).
+    fn handle_pen_event<F>(
         &mut self,
         motion_event: &MotionEvent<'_>,
         device_id: event::DeviceId,
         callback: &mut F,
-    ) where
+    ) -> bool
+    where
         F: FnMut(event::Event<T>, &RootAEL),
     {
         let window_id = window::WindowId(WindowId);
         let pointer = motion_event.pointer_at_index(0);
         let position = PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
+        let eraser = pointer.tool_type() == ToolType::Eraser;
+        let state = motion_event.button_state();
+        let mut buttons = self.pen.key_buttons;
+        if state.stylus_primary() || state.secondary() {
+            buttons |= 2;
+        }
+        if state.stylus_secondary() || state.teriary() {
+            buttons |= 4;
+        }
+        self.pen.at = Some(position);
+        self.pen.id = pointer.pointer_id() as u64;
+        self.pen.eraser = eraser;
+        let mut sample = PenSample {
+            phase: PenPhase::Move,
+            id: self.pen.id,
+            eraser,
+            position,
+            pressure: pointer.pressure(),
+            tilt: pointer.axis_value(Axis::Tilt),
+            orientation: pointer.axis_value(Axis::Orientation),
+            buttons,
+            button: None,
+            time: Instant::now(),
+        };
         let mut send = |event, this: &Self| {
             callback(event::Event::WindowEvent { window_id, event }, this.window_target())
         };
-        let button = event::MouseButton::Right;
-        match motion_event.action() {
-            MotionAction::Down => {
-                self.pen_right_click = true;
+        let alone = match motion_event.action() {
+            MotionAction::HoverEnter => {
+                sample.phase = PenPhase::Enter;
+                sample.pressure = 0.0;
                 send(event::WindowEvent::CursorEntered { device_id }, self);
                 send(event::WindowEvent::CursorMoved { device_id, position }, self);
-                let state = event::ElementState::Pressed;
-                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
+                true
+            },
+            MotionAction::HoverMove => {
+                sample.pressure = 0.0;
+                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                true
+            },
+            MotionAction::HoverExit => {
+                sample.phase = PenPhase::Leave;
+                sample.pressure = 0.0;
+                send(event::WindowEvent::CursorLeft { device_id }, self);
+                true
+            },
+            MotionAction::Down => {
+                self.pen.touching = true;
+                self.pen.alone = buttons & (2 | 4) != 0;
+                sample.phase = PenPhase::Down;
+                sample.buttons |= 1;
+                sample.button = Some(0);
+                if self.pen.alone {
+                    // The app still needs a frame for it.
+                    send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                }
+                self.pen.alone
             },
             MotionAction::Move => {
-                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                sample.buttons |= u16::from(self.pen.touching);
+                if self.pen.alone {
+                    send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                }
+                self.pen.alone
             },
             MotionAction::Up | MotionAction::Cancel => {
-                self.pen_right_click = false;
-                send(event::WindowEvent::CursorMoved { device_id, position }, self);
-                let state = event::ElementState::Released;
-                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
+                sample.phase = if motion_event.action() == MotionAction::Up {
+                    PenPhase::Up
+                } else {
+                    PenPhase::Cancel
+                };
+                sample.button = Some(0);
+                self.pen.touching = false;
+                let alone = std::mem::take(&mut self.pen.alone);
+                if alone {
+                    send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                }
+                alone
             },
-            _ => {},
+            MotionAction::ButtonPress | MotionAction::ButtonRelease => {
+                sample.buttons |= u16::from(self.pen.touching);
+                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                true
+            },
+            _ => false,
+        };
+        if eraser && sample.buttons & 1 != 0 {
+            sample.buttons |= 32;
         }
+        push_pen_sample(sample);
+        alone
     }
 
-    // SolidCraft: a right click (press and release) at `position`, for a pen's button pressed and
-    // let go while the pen hovers.
-    fn pen_click_right<F>(
-        &mut self,
-        position: PhysicalPosition<f64>,
-        device_id: event::DeviceId,
-        callback: &mut F,
-    ) where
+    // SolidCraft: a pen button sent as a key went down or up: a pen sample where the pen last was,
+    // with the buttons held now, and a cursor move there so the app takes it in this frame.
+    fn pen_buttons_changed<F>(&mut self, bit: u16, device_id: event::DeviceId, callback: &mut F)
+    where
         F: FnMut(event::Event<T>, &RootAEL),
     {
-        let window_id = window::WindowId(WindowId);
-        let button = event::MouseButton::Right;
-        for event in [
-            event::WindowEvent::CursorEntered { device_id },
-            event::WindowEvent::CursorMoved { device_id, position },
-            event::WindowEvent::MouseInput { device_id, state: event::ElementState::Pressed, button },
-            event::WindowEvent::MouseInput { device_id, state: event::ElementState::Released, button },
-        ] {
-            callback(event::Event::WindowEvent { window_id, event }, self.window_target());
+        let Some(position) = self.pen.at else { return };
+        let mut buttons = self.pen.key_buttons | u16::from(self.pen.touching);
+        if self.pen.eraser && self.pen.touching {
+            buttons |= 32;
         }
+        push_pen_sample(PenSample {
+            phase: PenPhase::Move,
+            id: self.pen.id,
+            eraser: self.pen.eraser,
+            position,
+            pressure: if self.pen.touching { 0.5 } else { 0.0 },
+            tilt: 0.0,
+            orientation: 0.0,
+            buttons,
+            button: Some(if bit == 4 { 1 } else { 2 }),
+            time: Instant::now(),
+        });
+        let window_id = window::WindowId(WindowId);
+        let event = event::WindowEvent::CursorMoved { device_id, position };
+        callback(event::Event::WindowEvent { window_id, event }, self.window_target());
     }
 
     // SolidCraft: a mouse event as the cursor's position, the buttons that went down or up since
@@ -1365,18 +1415,80 @@ fn modifiers_from_meta(meta: MetaState) -> crate::keyboard::ModifiersState {
     m
 }
 
-// SolidCraft: a pen (or its eraser end) touching down with a barrel button held. Pens report the
-// button as STYLUS_PRIMARY or STYLUS_SECONDARY; some devices report it as SECONDARY instead.
-fn pen_button_down(motion_event: &MotionEvent<'_>) -> bool {
-    if motion_event.action() != MotionAction::Down || !is_pen(motion_event) {
-        return false;
-    }
-    let buttons = motion_event.button_state();
-    buttons.stylus_primary() || buttons.stylus_secondary() || buttons.secondary()
-}
-
 // SolidCraft: the event's first pointer is a pen's tip or eraser.
 fn is_pen(motion_event: &MotionEvent<'_>) -> bool {
     motion_event.pointer_count() > 0
         && matches!(motion_event.pointer_at_index(0).tool_type(), ToolType::Stylus | ToolType::Eraser)
+}
+
+// SolidCraft: what the event loop keeps about the pen between its events.
+#[derive(Debug, Default)]
+struct PenState {
+    key_buttons: u16,
+    touching: bool,
+    alone: bool,
+    eraser: bool,
+    id: u64,
+    at: Option<PhysicalPosition<f64>>,
+}
+
+/// SolidCraft: what happened to the pen in a [`PenSample`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PenPhase {
+    /// It came within range, hovering.
+    Enter,
+    /// It moved, hovering or touching, or a button changed.
+    Move,
+    /// The tip touched.
+    Down,
+    /// The tip lifted.
+    Up,
+    /// The system took the touch back: no `Up` follows.
+    Cancel,
+    /// It went out of range.
+    Leave,
+}
+
+/// SolidCraft: one event of a pen (or its eraser end), which winit 0.30 has no event for. The
+/// pen's touches still reach the application as touches (unless begun with a button held); these
+/// say they were the pen's, with what a pen has that a touch doesn't.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenSample {
+    pub phase: PenPhase,
+    /// The pointer's id, the same as its touches' id.
+    pub id: u64,
+    /// The eraser end.
+    pub eraser: bool,
+    /// In physical pixels of the window.
+    pub position: PhysicalPosition<f64>,
+    /// 0..=1; 0 while hovering.
+    pub pressure: f32,
+    /// Radians from the screen's normal (Android's `AXIS_TILT`).
+    pub tilt: f32,
+    /// Radians the pen points round the screen's normal (Android's `AXIS_ORIENTATION`).
+    pub orientation: f32,
+    /// Held now, as a web `buttons` bitmask: 1 the tip touching, 2 the barrel button, 4 a second
+    /// barrel button, 32 the eraser touching.
+    pub buttons: u16,
+    /// The button that changed (web numbering: 0 the tip, 2 the barrel, 1 a second barrel).
+    pub button: Option<u8>,
+    pub time: Instant,
+}
+
+// SolidCraft: the pen samples not yet taken, oldest first; the oldest go if the app stops taking.
+static PEN_SAMPLES: Mutex<VecDeque<PenSample>> = Mutex::new(VecDeque::new());
+const MAX_PEN_SAMPLES: usize = 1024;
+
+fn push_pen_sample(sample: PenSample) {
+    if let Ok(mut samples) = PEN_SAMPLES.lock() {
+        if samples.len() >= MAX_PEN_SAMPLES {
+            samples.pop_front();
+        }
+        samples.push_back(sample);
+    }
+}
+
+/// SolidCraft: the pen samples since the last call, oldest first.
+pub fn take_pen_samples() -> Vec<PenSample> {
+    PEN_SAMPLES.lock().map(|mut samples| samples.drain(..).collect()).unwrap_or_default()
 }
