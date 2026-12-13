@@ -24,7 +24,7 @@
         {
           "file": "vendor/winit/src/platform_impl/android/mod.rs",
           "pattern": "// SolidCraft: ",
-          "count": 10
+          "count": 15
         },
         {
           "file": "crates/ui-kit/src/menu_popup.rs",

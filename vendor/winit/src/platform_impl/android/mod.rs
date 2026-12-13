@@ -152,6 +152,12 @@ pub struct EventLoop<T: 'static> {
     // SolidCraft: a pen that touched down with its barrel button held is reported as a right
     // click (press, drag, release) until it lifts, so a pen alone reaches the context menu.
     pen_right_click: bool,
+    // SolidCraft: a Bluetooth pen's button arrives as key presses (KEYCODE_STYLUS_BUTTON_*), not in
+    // the touch's button state: whether it is held, whether the tip touched down meanwhile, and
+    // where the pen last was (hovering or touching), for a press and release in the air.
+    pen_key_held: bool,
+    pen_key_touched: bool,
+    pen_at: Option<PhysicalPosition<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +210,9 @@ impl<T: 'static> EventLoop<T> {
             modifiers: Default::default(),
             mouse_buttons: ButtonState(0),
             pen_right_click: false,
+            pen_key_held: false,
+            pen_key_touched: false,
+            pen_at: None,
         })
     }
 
@@ -400,7 +409,18 @@ impl<T: 'static> EventLoop<T> {
                 }
                 // SolidCraft: a pen's tip put down with its barrel button held is a right click,
                 // as on a Windows pen; without the button the pen stays a touch.
-                if self.pen_right_click || pen_button_down(motion_event) {
+                if is_pen(motion_event) {
+                    let pointer = motion_event.pointer_at_index(0);
+                    self.pen_at = Some(PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 });
+                }
+                let pen_down = is_pen(motion_event) && motion_event.action() == MotionAction::Down;
+                if pen_down && self.pen_key_held {
+                    self.pen_key_touched = true;
+                }
+                if self.pen_right_click
+                    || pen_button_down(motion_event)
+                    || (pen_down && self.pen_key_held)
+                {
                     self.handle_pen_right_click(motion_event, device_id, callback);
                     return input_status;
                 }
@@ -454,6 +474,28 @@ impl<T: 'static> EventLoop<T> {
                 // SolidCraft: modifiers come from the key event's meta state (Android has no
                 // separate modifier events), before the key they modify.
                 self.update_modifiers(key.meta_state(), callback);
+                // SolidCraft: a pen's button sent as a key (STYLUS_BUTTON_PRIMARY, SECONDARY,
+                // TERTIARY, TAIL: 308 to 311) is held for the next touch, or, pressed and let go
+                // in the air, is a right click where the pen is. The app never sees the key.
+                if (308..=311).contains(&u32::from(key.key_code())) {
+                    match key.action() {
+                        KeyAction::Down if !self.pen_key_held => {
+                            self.pen_key_held = true;
+                            self.pen_key_touched = false;
+                        },
+                        KeyAction::Up => {
+                            self.pen_key_held = false;
+                            if !self.pen_key_touched {
+                                if let Some(position) = self.pen_at {
+                                    let device_id = event::DeviceId(DeviceId(key.device_id()));
+                                    self.pen_click_right(position, device_id, callback);
+                                }
+                            }
+                        },
+                        _ => {},
+                    }
+                    return input_status;
+                }
                 match key.key_code() {
                     // Flag keys related to volume as unhandled. While winit does not have a way for
                     // applications to configure what keys to flag as handled,
@@ -564,6 +606,28 @@ impl<T: 'static> EventLoop<T> {
                 send(event::WindowEvent::MouseInput { device_id, state, button }, self);
             },
             _ => {},
+        }
+    }
+
+    // SolidCraft: a right click (press and release) at `position`, for a pen's button pressed and
+    // let go while the pen hovers.
+    fn pen_click_right<F>(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        device_id: event::DeviceId,
+        callback: &mut F,
+    ) where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let window_id = window::WindowId(WindowId);
+        let button = event::MouseButton::Right;
+        for event in [
+            event::WindowEvent::CursorEntered { device_id },
+            event::WindowEvent::CursorMoved { device_id, position },
+            event::WindowEvent::MouseInput { device_id, state: event::ElementState::Pressed, button },
+            event::WindowEvent::MouseInput { device_id, state: event::ElementState::Released, button },
+        ] {
+            callback(event::Event::WindowEvent { window_id, event }, self.window_target());
         }
     }
 
@@ -1302,13 +1366,15 @@ fn modifiers_from_meta(meta: MetaState) -> crate::keyboard::ModifiersState {
 // SolidCraft: a pen (or its eraser end) touching down with a barrel button held. Pens report the
 // button as STYLUS_PRIMARY or STYLUS_SECONDARY; some devices report it as SECONDARY instead.
 fn pen_button_down(motion_event: &MotionEvent<'_>) -> bool {
-    if motion_event.action() != MotionAction::Down || motion_event.pointer_count() == 0 {
+    if motion_event.action() != MotionAction::Down || !is_pen(motion_event) {
         return false;
     }
-    let pen = matches!(
-        motion_event.pointer_at_index(0).tool_type(),
-        ToolType::Stylus | ToolType::Eraser
-    );
     let buttons = motion_event.button_state();
-    pen && (buttons.stylus_primary() || buttons.stylus_secondary() || buttons.secondary())
+    buttons.stylus_primary() || buttons.stylus_secondary() || buttons.secondary()
+}
+
+// SolidCraft: the event's first pointer is a pen's tip or eraser.
+fn is_pen(motion_event: &MotionEvent<'_>) -> bool {
+    motion_event.pointer_count() > 0
+        && matches!(motion_event.pointer_at_index(0).tool_type(), ToolType::Stylus | ToolType::Eraser)
 }
