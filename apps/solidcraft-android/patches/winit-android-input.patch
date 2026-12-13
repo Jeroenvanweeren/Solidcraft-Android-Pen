@@ -1,6 +1,6 @@
 diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
---- a/src/platform_impl/android/mod.rs	2026-10-20 13:48:02
-+++ b/src/platform_impl/android/mod.rs	2026-10-20 13:48:02
+--- a/src/platform_impl/android/mod.rs	2026-12-13 15:41:16.613247836 +0000
++++ b/src/platform_impl/android/mod.rs	2026-12-13 15:41:16.615005647 +0000
 @@ -6,7 +6,9 @@
  use std::sync::{mpsc, Arc, Mutex};
  use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
  use android_activity::{
      AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
  };
-@@ -143,6 +145,10 @@
+@@ -143,6 +145,13 @@
      cause: StartCause,
      ignore_volume_keys: bool,
      combining_accent: Option<char>,
@@ -20,19 +20,23 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 +    // held, so a mouse is reported as one (cursor, buttons, wheel) instead of as a finger.
 +    modifiers: crate::keyboard::ModifiersState,
 +    mouse_buttons: ButtonState,
++    // SolidCraft: a pen that touched down with its barrel button held is reported as a right
++    // click (press, drag, release) until it lifts, so a pen alone reaches the context menu.
++    pen_right_click: bool,
  }
  
  #[derive(Debug, Clone, PartialEq)]
-@@ -192,6 +198,8 @@
+@@ -192,6 +201,9 @@
              cause: StartCause::Init,
              ignore_volume_keys: attributes.ignore_volume_keys,
              combining_accent: None,
 +            modifiers: Default::default(),
 +            mouse_buttons: ButtonState(0),
++            pen_right_click: false,
          })
      }
  
-@@ -376,6 +384,16 @@
+@@ -376,6 +388,22 @@
              InputEvent::MotionEvent(motion_event) => {
                  let window_id = window::WindowId(WindowId);
                  let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
@@ -46,10 +50,16 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 +                    self.handle_mouse_event(motion_event, device_id, callback);
 +                    return input_status;
 +                }
++                // SolidCraft: a pen's tip put down with its barrel button held is a right click,
++                // as on a Windows pen; without the button the pen stays a touch.
++                if self.pen_right_click || pen_button_down(motion_event) {
++                    self.handle_pen_right_click(motion_event, device_id, callback);
++                    return input_status;
++                }
  
                  let phase = match motion_event.action() {
                      MotionAction::Down | MotionAction::PointerDown => {
-@@ -423,6 +441,9 @@
+@@ -423,6 +451,9 @@
                  }
              },
              InputEvent::KeyEvent(key) => {
@@ -59,7 +69,7 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
                  match key.key_code() {
                      // Flag keys related to volume as unhandled. While winit does not have a way for
                      // applications to configure what keys to flag as handled,
-@@ -481,6 +502,84 @@
+@@ -481,6 +512,123 @@
          input_status
      }
  
@@ -76,6 +86,45 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 +                event: event::WindowEvent::ModifiersChanged(modifiers.into()),
 +            };
 +            callback(event, self.window_target());
++        }
++    }
++
++    // SolidCraft: a pen gesture begun with the barrel button held, as a mouse's right button: the
++    // cursor follows the tip, the button goes down with it and up when it lifts (or the gesture is
++    // cancelled). A second finger meanwhile is ignored.
++    fn handle_pen_right_click<F>(
++        &mut self,
++        motion_event: &MotionEvent<'_>,
++        device_id: event::DeviceId,
++        callback: &mut F,
++    ) where
++        F: FnMut(event::Event<T>, &RootAEL),
++    {
++        let window_id = window::WindowId(WindowId);
++        let pointer = motion_event.pointer_at_index(0);
++        let position = PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
++        let mut send = |event, this: &Self| {
++            callback(event::Event::WindowEvent { window_id, event }, this.window_target())
++        };
++        let button = event::MouseButton::Right;
++        match motion_event.action() {
++            MotionAction::Down => {
++                self.pen_right_click = true;
++                send(event::WindowEvent::CursorEntered { device_id }, self);
++                send(event::WindowEvent::CursorMoved { device_id, position }, self);
++                let state = event::ElementState::Pressed;
++                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
++            },
++            MotionAction::Move => {
++                send(event::WindowEvent::CursorMoved { device_id, position }, self);
++            },
++            MotionAction::Up | MotionAction::Cancel => {
++                self.pen_right_click = false;
++                send(event::WindowEvent::CursorMoved { device_id, position }, self);
++                let state = event::ElementState::Released;
++                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
++            },
++            _ => {},
 +        }
 +    }
 +
@@ -144,11 +193,10 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
      pub fn run<F>(mut self, event_handler: F) -> Result<(), EventLoopError>
      where
          F: FnMut(event::Event<T>, &event_loop::ActiveEventLoop),
-@@ -1138,4 +1237,15 @@
-     pub fn monitor(&self) -> MonitorHandle {
+@@ -1139,3 +1287,28 @@
          self.monitor.clone()
      }
-+}
+ }
 +
 +// SolidCraft: the modifier keys an Android meta state holds.
 +fn modifiers_from_meta(meta: MetaState) -> crate::keyboard::ModifiersState {
@@ -159,4 +207,18 @@ diff -ruN a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 +    m.set(ModifiersState::ALT, meta.alt_on());
 +    m.set(ModifiersState::SUPER, meta.meta_on());
 +    m
- }
++}
++
++// SolidCraft: a pen (or its eraser end) touching down with a barrel button held. Pens report the
++// button as STYLUS_PRIMARY or STYLUS_SECONDARY; some devices report it as SECONDARY instead.
++fn pen_button_down(motion_event: &MotionEvent<'_>) -> bool {
++    if motion_event.action() != MotionAction::Down || motion_event.pointer_count() == 0 {
++        return false;
++    }
++    let pen = matches!(
++        motion_event.pointer_at_index(0).tool_type(),
++        ToolType::Stylus | ToolType::Eraser
++    );
++    let buttons = motion_event.button_state();
++    pen && (buttons.stylus_primary() || buttons.stylus_secondary() || buttons.secondary())
++}

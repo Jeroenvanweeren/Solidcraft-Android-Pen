@@ -46,7 +46,10 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "io.solidcraft.android"
+        // A build installed beside the released app: -Psolidcraft.applicationId=… and
+        // -Psolidcraft.appLabel=… (the pen fork's CI builds io.solidcraft.android.pen).
+        applicationId = findProperty("solidcraft.applicationId") as String? ?: "io.solidcraft.android"
+        manifestPlaceholders["appLabel"] = findProperty("solidcraft.appLabel") as String? ?: "SolidCraft"
         // Vulkan 1.1 (or GLES 3) and AAudio-era NDK APIs.
         minSdk = 26
         targetSdk = 36

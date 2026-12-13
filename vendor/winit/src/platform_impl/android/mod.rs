@@ -149,6 +149,9 @@ pub struct EventLoop<T: 'static> {
     // held, so a mouse is reported as one (cursor, buttons, wheel) instead of as a finger.
     modifiers: crate::keyboard::ModifiersState,
     mouse_buttons: ButtonState,
+    // SolidCraft: a pen that touched down with its barrel button held is reported as a right
+    // click (press, drag, release) until it lifts, so a pen alone reaches the context menu.
+    pen_right_click: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +203,7 @@ impl<T: 'static> EventLoop<T> {
             combining_accent: None,
             modifiers: Default::default(),
             mouse_buttons: ButtonState(0),
+            pen_right_click: false,
         })
     }
 
@@ -394,6 +398,12 @@ impl<T: 'static> EventLoop<T> {
                     self.handle_mouse_event(motion_event, device_id, callback);
                     return input_status;
                 }
+                // SolidCraft: a pen's tip put down with its barrel button held is a right click,
+                // as on a Windows pen; without the button the pen stays a touch.
+                if self.pen_right_click || pen_button_down(motion_event) {
+                    self.handle_pen_right_click(motion_event, device_id, callback);
+                    return input_status;
+                }
 
                 let phase = match motion_event.action() {
                     MotionAction::Down | MotionAction::PointerDown => {
@@ -515,6 +525,45 @@ impl<T: 'static> EventLoop<T> {
                 event: event::WindowEvent::ModifiersChanged(modifiers.into()),
             };
             callback(event, self.window_target());
+        }
+    }
+
+    // SolidCraft: a pen gesture begun with the barrel button held, as a mouse's right button: the
+    // cursor follows the tip, the button goes down with it and up when it lifts (or the gesture is
+    // cancelled). A second finger meanwhile is ignored.
+    fn handle_pen_right_click<F>(
+        &mut self,
+        motion_event: &MotionEvent<'_>,
+        device_id: event::DeviceId,
+        callback: &mut F,
+    ) where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let window_id = window::WindowId(WindowId);
+        let pointer = motion_event.pointer_at_index(0);
+        let position = PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
+        let mut send = |event, this: &Self| {
+            callback(event::Event::WindowEvent { window_id, event }, this.window_target())
+        };
+        let button = event::MouseButton::Right;
+        match motion_event.action() {
+            MotionAction::Down => {
+                self.pen_right_click = true;
+                send(event::WindowEvent::CursorEntered { device_id }, self);
+                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                let state = event::ElementState::Pressed;
+                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
+            },
+            MotionAction::Move => {
+                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+            },
+            MotionAction::Up | MotionAction::Cancel => {
+                self.pen_right_click = false;
+                send(event::WindowEvent::CursorMoved { device_id, position }, self);
+                let state = event::ElementState::Released;
+                send(event::WindowEvent::MouseInput { device_id, state, button }, self);
+            },
+            _ => {},
         }
     }
 
@@ -1248,4 +1297,18 @@ fn modifiers_from_meta(meta: MetaState) -> crate::keyboard::ModifiersState {
     m.set(ModifiersState::ALT, meta.alt_on());
     m.set(ModifiersState::SUPER, meta.meta_on());
     m
+}
+
+// SolidCraft: a pen (or its eraser end) touching down with a barrel button held. Pens report the
+// button as STYLUS_PRIMARY or STYLUS_SECONDARY; some devices report it as SECONDARY instead.
+fn pen_button_down(motion_event: &MotionEvent<'_>) -> bool {
+    if motion_event.action() != MotionAction::Down || motion_event.pointer_count() == 0 {
+        return false;
+    }
+    let pen = matches!(
+        motion_event.pointer_at_index(0).tool_type(),
+        ToolType::Stylus | ToolType::Eraser
+    );
+    let buttons = motion_event.button_state();
+    pen && (buttons.stylus_primary() || buttons.stylus_secondary() || buttons.secondary())
 }
